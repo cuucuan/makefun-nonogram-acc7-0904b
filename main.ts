@@ -2,228 +2,234 @@ import fs from 'fs';
 const IN = process.env.MAKEFUN_INPUT_DIR || '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR || '/output';
 const DBG = !!process.env.DEBUG;
-
-// grid: 0 unassigned (init only), 1 empty, 2 filled. Rows always satisfy row clues.
-let g, lines, Wd, Ht, work, budget, t0g;
-let Fb, Bb, parS, parV;
-
-function trans(runs) {
-  const m = runs.length;
-  const M = m ? Math.max(...runs) : 0;
-  const S = (m + 1) * (M + 1);
-  const TE = new Int32Array(S).fill(-1);
-  const TF = new Int32Array(S).fill(-1);
-  const acc = new Uint8Array(S);
-  for (let j = 0; j <= m; j++) {
-    for (let k = 0; k <= M; k++) {
-      const s = j * (M + 1) + k;
-      if (k === 0) TE[s] = s;
-      else if (j < m && k === runs[j]) TE[s] = (j + 1) * (M + 1);
-      if (j < m && k < runs[j]) TF[s] = s + 1;
-    }
-  }
-  acc[m * (M + 1)] = 1;
-  if (m) acc[(m - 1) * (M + 1) + runs[m - 1]] = 1;
-  return [TE, TF, S, acc];
-}
-
-// min-flips DP for a line; returns total cost; fix[p*2+v] = min flips with cell p fixed to v (v:0 empty,1 filled)
-function lineFix(l, fix) {
+let W, H, lines, fx, mR, mC, work, budget, trail;
+let D, B, uu, vv, ff, extB, rUT, inQ, queue, qh, Lz, Lff;
+const sig = e => 1 / (1 + Math.exp(-e));
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+function fix(c, v) { fx[c] = v; trail.push(c); markCell(c); }
+function undoTo(len) { while (trail.length > len) { const c = trail.pop(); fx[c] = -1; markCell(c); } }
+function lineDP(L, useMsg) {
   work++;
-  const [n, pos, TE, TF, S, acc] = lines[l];
-  const F = Fb, B = Bb;
-  F.fill(Infinity, 0, (n + 1) * S);
-  B.fill(Infinity, 0, (n + 1) * S);
-  F[0] = 0;
-  for (let p = 0; p < n; p++) {
-    const gv = g[pos[p]];
-    const cE = gv === 0 || gv === 1 ? 0 : 1;
-    const cF = gv === 0 || gv === 2 ? 0 : 1;
-    for (let s = 0; s < S; s++) {
-      const c = F[p * S + s];
-      if (c === Infinity) continue;
-      const te = TE[s];
-      if (te >= 0) { const ix = (p + 1) * S + te; if (c + cE < F[ix]) F[ix] = c + cE; }
-      const tf = TF[s];
-      if (tf >= 0) { const ix = (p + 1) * S + tf; if (c + cF < F[ix]) F[ix] = c + cF; }
+  const n = L.n, runs = L.runs, pos = L.pos, m = runs.length, S = n + 1;
+  const msg = L.row ? mC : mR;
+  let nuf = 0;
+  if (useMsg) {
+    for (let p = 0; p < n; p++) {
+      const f = fx[pos[p]];
+      if (f === 1) { uu[p] = 1; vv[p] = 0; } else if (f === 0) { uu[p] = 0; vv[p] = 1; }
+      else { const e = msg[pos[p]]; uu[p] = sig(e); vv[p] = 1 - uu[p]; extB[p] = e; nuf++; }
+    }
+  } else {
+    for (let p = 0; p < n; p++) {
+      const f = fx[pos[p]];
+      if (f === 1) { uu[p] = 1; vv[p] = 0; } else if (f === 0) { uu[p] = 0; vv[p] = 1; } else { uu[p] = 1; vv[p] = 1; nuf++; }
     }
   }
-  for (let s = 0; s < S; s++) if (acc[s]) B[n * S + s] = 0;
-  for (let p = n - 1; p >= 0; p--) {
-    const gv = g[pos[p]];
-    const cE = gv === 0 || gv === 1 ? 0 : 1;
-    const cF = gv === 0 || gv === 2 ? 0 : 1;
-    for (let s = 0; s < S; s++) {
-      let mx = Infinity;
-      const te = TE[s];
-      if (te >= 0) mx = Math.min(mx, cE + B[(p + 1) * S + te]);
-      const tf = TF[s];
-      if (tf >= 0) mx = Math.min(mx, cF + B[(p + 1) * S + tf]);
-      B[p * S + s] = mx;
+  for (let i = 0; i < m; i++) {
+    const Ln = runs[i]; let prod = 1, zc = 0;
+    for (let p = 0; p < Ln; p++) { if (uu[p] === 0) zc++; else prod *= uu[p]; }
+    rUT[i * S] = zc ? 0 : prod;
+    for (let s = 1; s + Ln <= n; s++) {
+      const o = uu[s - 1], nw = uu[s + Ln - 1];
+      if (o === 0) zc--; else if (useMsg) prod /= o;
+      if (nw === 0) zc++; else if (useMsg) prod *= nw;
+      rUT[i * S + s] = zc ? 0 : prod;
     }
   }
-  let total = Infinity;
-  for (let s = 0; s < S; s++) if (acc[s]) total = Math.min(total, F[n * S + s]);
-  for (let p = 0; p < n; p++) {
-    const gv = g[pos[p]];
-    const cE = gv === 0 || gv === 1 ? 0 : 1;
-    const cF = gv === 0 || gv === 2 ? 0 : 1;
-    let fE = Infinity, fF = Infinity;
-    for (let s = 0; s < S; s++) {
-      const c = F[p * S + s];
-      if (c === Infinity) continue;
-      const te = TE[s];
-      if (te >= 0) fE = Math.min(fE, c + cE + B[(p + 1) * S + te]);
-      const tf = TF[s];
-      if (tf >= 0) fF = Math.min(fF, c + cF + B[(p + 1) * S + tf]);
-    }
-    fix[p * 2] = fE;
-    fix[p * 2 + 1] = fF;
+  for (let i = 1; i <= m; i++) D[i * S] = 0;
+  for (let i = 0; i < m; i++) B[i * S + n] = 0;
+  D[0] = 1;
+  for (let p = 1; p <= n; p++) D[p] = D[p - 1] * vv[p - 1];
+  for (let i = 1; i <= m; i++) {
+    const Ln = runs[i - 1], b = i * S, pb = (i - 1) * S;
+    for (let p = 1; p <= Ln; p++) D[b + p] = vv[p - 1] * D[b + p - 1];
+    for (let p = Ln + 1; p <= n; p++) D[b + p] = vv[p - 1] * (D[b + p - 1] + D[pb + p - 1 - Ln] * rUT[pb + p - 1 - Ln]);
   }
-  return total;
-}
-
-// best placement for row y given per-cell costs cost[x*2+v]; optional forced cell fx with value fv (0/1), -1 = none
-function bestRow(y, cost, fx, fv) {
-  work++;
-  const [n, pos, TE, TF, S, acc] = lines[y];
-  const F = Fb;
-  F.fill(Infinity, 0, (n + 1) * S);
-  F[0] = 0;
-  for (let p = 0; p < n; p++) {
-    for (let s = 0; s < S; s++) {
-      const c = F[p * S + s];
-      if (c === Infinity) continue;
-      const te = TE[s];
-      if (te >= 0 && !(p === fx && fv === 1)) {
-        const ix = (p + 1) * S + te;
-        const nc = c + cost[p * 2];
-        if (nc < F[ix]) { F[ix] = nc; parS[ix] = s; parV[ix] = 1; }
+  let Z = D[m * S + n];
+  if (m >= 1) Z += D[(m - 1) * S + n - runs[m - 1]] * rUT[(m - 1) * S + n - runs[m - 1]];
+  if (Z <= 0) return 0;
+  if (!nuf) return Z;
+  B[m * S + n] = 1;
+  for (let p = n - 1; p >= 0; p--) B[m * S + p] = vv[p] * B[m * S + p + 1];
+  for (let i = m - 1; i >= 0; i--) {
+    const Ln = runs[i], b = i * S, nb = (i + 1) * S;
+    for (let p = n - 1; p >= 0; p--) {
+      let t = vv[p] * B[b + p + 1];
+      if (p + Ln <= n) {
+        const tail = p + Ln < n ? vv[p + Ln] * B[nb + p + Ln + 1] : (i + 1 === m ? 1 : 0);
+        t += rUT[b + p] * tail;
       }
-      const tf = TF[s];
-      if (tf >= 0 && !(p === fx && fv === 0)) {
-        const ix = (p + 1) * S + tf;
-        const nc = c + cost[p * 2 + 1];
-        if (nc < F[ix]) { F[ix] = nc; parS[ix] = s; parV[ix] = 2; }
-      }
+      B[b + p] = t;
     }
   }
-  let bs = -1, bc = Infinity;
-  for (let s = 0; s < S; s++) if (acc[s] && F[n * S + s] < bc) { bc = F[n * S + s]; bs = s; }
-  const pl = new Array(n);
-  let s = bs;
-  for (let p = n; p >= 1; p--) {
-    pl[p - 1] = parV[p * S + s];
-    s = parS[p * S + s];
+  for (let p = 0; p < n; p++) ff[p] = 0;
+  for (let i = 0; i <= m; i++) {
+    const b = i * S;
+    for (let p = 0; p < n; p++) {
+      let d2 = D[b + p];
+      if (i >= 1) { const Ln = runs[i - 1]; if (p >= Ln) d2 += D[b - S + p - Ln] * rUT[b - S + p - Ln]; }
+      ff[p] += d2 * B[b + p + 1];
+    }
   }
-  return [pl, bc];
+  for (let p = 0; p < n; p++) ff[p] = clamp(1 - vv[p] * ff[p] / Z, 0, 1);
+  return Z;
 }
-
-// column fix costs for row y: cost[x*2+v]
-function rowCosts(y, cost) {
-  const fix = new Float64Array(Ht * 2);
-  let total = 0;
-  for (let x = 0; x < Wd; x++) {
-    total += lineFix(Ht + x, fix);
-    cost[x * 2] = fix[y * 2];
-    cost[x * 2 + 1] = fix[y * 2 + 1];
+function markDirty(li) { if (!inQ[li]) { inQ[li] = 1; queue.push(li); } }
+function markCell(c) { markDirty((c / W) | 0); markDirty(H + (c % W)); }
+function qReset() { queue.length = 0; qh = 0; inQ.fill(0); }
+function bp(damp, cap) {
+  let cnt = 0;
+  while (qh < queue.length && cnt < cap && work <= budget) {
+    const li = queue[qh++]; inQ[li] = 0; cnt++;
+    const L = lines[li];
+    if (lineDP(L, true) <= 0) { qReset(); return false; }
+    const tgt = L.row ? mR : mC;
+    for (let p = 0; p < L.n; p++) {
+      const c = L.pos[p]; if (fx[c] >= 0) continue;
+      const f = clamp(ff[p], 1e-12, 1 - 1e-12);
+      const out = clamp(Math.log(f / (1 - f)) - extB[p], -25, 25);
+      const nv = damp * tgt[c] + (1 - damp) * out;
+      if (Math.abs(nv - tgt[c]) > 0.1) { tgt[c] = nv; markDirty(L.row ? H + (c % W) : (c / W) | 0); }
+      else tgt[c] = nv;
+    }
   }
-  return total;
+  qReset(); return true;
 }
-
-function totalCost() {
-  const fix = new Float64Array(Ht * 2);
-  let t = 0;
-  for (let x = 0; x < Wd; x++) t += lineFix(Ht + x, fix);
-  return t;
-}
-
-function solveInstance() {
-  g = new Int8Array(Wd * Ht);
-  const cost = new Float64Array(Wd * 2);
-  // sequential init
-  for (let y = 0; y < Ht; y++) {
-    rowCosts(y, cost);
-    const [pl] = bestRow(y, cost, -1, 0);
-    for (let x = 0; x < Wd; x++) g[y * Wd + x] = pl[x];
+function propagate() {
+  while (qh < queue.length && work <= budget) {
+    const li = queue[qh++]; inQ[li] = 0;
+    const L = lines[li];
+    const Z = lineDP(L, false); if (Z <= 0) { qReset(); return false; }
+    Lz[li] = Z; Lff[li].set(ff.subarray(0, L.n));
+    for (let p = 0; p < L.n; p++) {
+      const c = L.pos[p]; if (fx[c] >= 0) continue;
+      if (ff[p] < 1e-13) fix(c, 0); else if (ff[p] > 1 - 1e-13) fix(c, 1);
+    }
   }
-  let tc = totalCost();
-  if (DBG) console.error(`init cost=${tc} work=${work} ms=${Date.now() - t0g}`);
-  let perturb = 0;
-  for (let sweep = 0; sweep < 400 && tc > 0 && work <= budget; sweep++) {
-    let changed = false;
-    for (let y = 0; y < Ht; y++) {
-      rowCosts(y, cost);
-      const [pl] = bestRow(y, cost, -1, 0);
-      let diff = false;
-      for (let x = 0; x < Wd; x++) if (g[y * Wd + x] !== pl[x]) { diff = true; break; }
-      if (diff) {
-        for (let x = 0; x < Wd; x++) g[y * Wd + x] = pl[x];
-        changed = true;
-      }
+  qReset(); return true;
+}
+function allDirty() { for (let i = 0; i < lines.length; i++) markDirty(i); }
+function probe(c, v) {
+  const tl = trail.length;
+  fix(c, v);
+  const ok = propagate();
+  let forced = null;
+  if (ok) { forced = []; for (let i = tl + 1; i < trail.length; i++) { const d = trail[i]; forced.push([d, fx[d]]); } }
+  undoTo(tl); qReset();
+  return { contra: !ok, forced };
+}
+function coreSolve() {
+  const N = W * H; const st = [];
+  function backtrack() {
+    while (st.length) {
+      const t = st[st.length - 1]; undoTo(t.tl);
+      if (!t.tried) { t.tried = true; fix(t.cell, 1 - t.val); return true; }
+      st.pop();
+    }
+    return false;
+  }
+  while (work <= budget) {
+    if (!propagate()) { if (!backtrack()) return false; continue; }
+    let unfixed = 0; for (let i = 0; i < N; i++) if (fx[i] < 0) unfixed++;
+    if (!unfixed) return true;
+    const cand = [];
+    for (let c = 0; c < N; c++) {
+      if (fx[c] >= 0) continue;
+      const y = (c / W) | 0, x = c % W;
+      const fr = Lff[y][x], fc = Lff[H + x][y];
+      const f = (fr * fc) / ((fr * fc) + ((1 - fr) * (1 - fc)) + 1e-300);
+      cand.push([Math.min(f, 1 - f), c, f]);
+    }
+    cand.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    const K = Math.min(5, cand.length);
+    let best = null, forcedMove = false;
+    for (let ki = 0; ki < K; ki++) {
+      const [, c, f] = cand[ki];
+      const r0 = probe(c, 0), r1 = probe(c, 1);
+      if (r0.contra && r1.contra) { if (!backtrack()) return false; forcedMove = true; break; }
+      if (r0.contra) { fix(c, 1); for (const [d, v] of r1.forced) fix(d, v); forcedMove = true; break; }
+      if (r1.contra) { fix(c, 0); for (const [d, v] of r0.forced) fix(d, v); forcedMove = true; break; }
+      const set1 = new Map(r1.forced);
+      const common = r0.forced.filter(([d, v]) => set1.get(d) === v);
+      const score = Math.min(r0.forced.length, r1.forced.length) * 1000 + common.length;
+      if (!best || score > best.score) best = { c, f, common, score };
       if (work > budget) break;
     }
-    tc = totalCost();
-    if (DBG) console.error(`sweep ${sweep} cost=${tc} changed=${changed} work=${work} ms=${Date.now() - t0g}`);
-    if (tc === 0) break;
-    if (!changed) {
-      // local minimum: perturb via violated column, cheapest row flip
-      perturb++;
-      const fix = new Float64Array(Ht * 2);
-      const bad = [];
-      for (let x = 0; x < Wd; x++) {
-        const t = lineFix(Ht + x, fix);
-        if (t > 0) bad.push(x);
-      }
-      if (!bad.length) break;
-      const x = bad[perturb % bad.length];
-      let bestY = -1, bestInc = Infinity, bestPl = null;
-      for (let y = 0; y < Ht; y++) {
-        rowCosts(y, cost);
-        const [, base] = bestRow(y, cost, -1, 0);
-        const fv = g[y * Wd + x] === 2 ? 0 : 1;
-        const [pl, fc] = bestRow(y, cost, x, fv);
-        const inc = fc - base;
-        if (inc < bestInc) { bestInc = inc; bestY = y; bestPl = pl; }
-      }
-      for (let xx = 0; xx < Wd; xx++) g[bestY * Wd + xx] = bestPl[xx];
-      tc = totalCost();
-      if (DBG) console.error(`perturb ${perturb} col=${x} row=${bestY} inc=${bestInc} cost=${tc} work=${work} ms=${Date.now() - t0g}`);
-    }
+    if (forcedMove) continue;
+    if (!best) return false;
+    const tl = trail.length;
+    for (const [d, v] of best.common) fix(d, v);
+    const v = best.f > .5 ? 1 : 0;
+    st.push({ tl, cell: best.c, val: v, tried: false });
+    fix(best.c, v);
   }
-  return tc === 0;
+  return false;
 }
-
+function solve() {
+  const N = W * H;
+  fx = new Int8Array(N); mR = new Float64Array(N); mC = new Float64Array(N); trail = [];
+  const attempts = [[.5, 16], [.35, 32], [.65, 8], [.5, 64], [.2, 96]];
+  for (const [damp, bdiv] of attempts) {
+    fx.fill(-1); mR.fill(0); mC.fill(0); trail.length = 0;
+    const st = []; let nodes = 0, ok = true, bpCalls = 0;
+    allDirty();
+    function applyTry(fr) { undoTo(fr.tl); for (const [c, v] of fr.tries[fr.idx]) fix(c, v); }
+    function backtrack() {
+      while (st.length) {
+        const fr = st[st.length - 1]; fr.idx++;
+        if (fr.idx < fr.tries.length) { applyTry(fr); return true; }
+        st.pop();
+      }
+      return false;
+    }
+    while (work <= budget && nodes < 40000) {
+      if (!propagate()) { if (!backtrack()) { ok = false; break; } continue; }
+      let unfixed = 0; for (let i = 0; i < N; i++) if (fx[i] < 0) unfixed++;
+      if (!unfixed) return true;
+      nodes++;
+      if (unfixed > 500) {
+        allDirty();
+        if (!bp(damp, lines.length * (bpCalls++ < 1 ? 24 : 7))) { if (!backtrack()) { ok = false; break; } continue; }
+        const cand = [];
+        for (let i = 0; i < N; i++) if (fx[i] < 0) { const b = sig(mR[i] + mC[i]); cand.push([Math.abs(b - .5), i, b > .5 ? 1 : 0]); }
+        cand.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+        let k = 0; while (k < cand.length && cand[k][0] > 0.49) k++;
+        k = clamp(k, Math.max(2, Math.floor(unfixed / bdiv)), 800);
+        const batch = cand.slice(0, k).map(([, c, v]) => [c, v]);
+        const [c0, v0] = batch[0];
+        const fr = { tl: trail.length, tries: [batch, [[c0, 1 - v0]], [[c0, v0]]], idx: 0 };
+        st.push(fr); applyTry(fr);
+      } else {
+        if (coreSolve()) return true;
+        if (!backtrack()) { ok = false; break; }
+      }
+    }
+    if (DBG) console.error(`attempt damp=${damp} bdiv=${bdiv} ok=${ok} nodes=${nodes} work=${work}`);
+    if (work > budget) break;
+  }
+  return false;
+}
 for (const d of fs.readdirSync(IN).sort()) {
   const txt = fs.readFileSync(IN + '/' + d + '/puzzle.txt', 'utf8').trim().split('\n').map(s => s.trim().split(/\s+/).map(Number));
-  Wd = txt[0][0]; Ht = txt[0][1];
-  const rc = txt.slice(1, 1 + Ht);
-  const cc = txt.slice(1 + Ht, 1 + Ht + Wd);
-  lines = [];
-  let maxS = 0;
-  for (let l = 0; l < Ht + Wd; l++) {
-    const n = l < Ht ? Wd : Ht;
-    let r = l < Ht ? rc[l] : cc[l - Ht];
-    r = r[0] ? r : [];
-    const pos = [];
-    for (let i = 0; i < n; i++) pos[i] = l < Ht ? l * Wd + i : i * Wd + (l - Ht);
-    lines[l] = [n, pos, ...trans(r)];
-    if (lines[l][4] > maxS) maxS = lines[l][4];
+  W = txt[0][0]; H = txt[0][1];
+  const rc = txt.slice(1, 1 + H), cc = txt.slice(1 + H, 1 + H + W);
+  lines = []; let maxS = 0;
+  for (let l = 0; l < H + W; l++) {
+    const n = l < H ? W : H; let r = l < H ? rc[l] : cc[l - H]; r = r[0] ? r : [];
+    const pos = []; for (let i = 0; i < n; i++) pos[i] = l < H ? l * W + i : i * W + (l - H);
+    lines[l] = { n, runs: r, pos, row: l < H }; maxS = Math.max(maxS, (r.length + 1) * (n + 1));
   }
-  Fb = new Float64Array((Math.max(Wd, Ht) + 1) * maxS);
-  Bb = new Float64Array((Math.max(Wd, Ht) + 1) * maxS);
-  parS = new Int32Array((Math.max(Wd, Ht) + 1) * maxS);
-  parV = new Uint8Array((Math.max(Wd, Ht) + 1) * maxS);
-  work = 0;
-  budget = 3000000;
-  t0g = Date.now();
-  const ok = solveInstance();
-  if (DBG) console.error(`${d} ${Wd}x${Ht} solved=${ok} work=${work} ms=${Date.now() - t0g}`);
+  const MN = Math.max(W, H);
+  D = new Float64Array(maxS); B = new Float64Array(maxS); rUT = new Float64Array(maxS);
+  uu = new Float64Array(MN); vv = new Float64Array(MN); ff = new Float64Array(MN); extB = new Float64Array(MN);
+  inQ = new Uint8Array(lines.length); queue = []; qh = 0;
+  Lz = new Float64Array(lines.length).fill(1e300); Lff = lines.map(L => new Float64Array(L.n));
+  work = 0; budget = 600000;
+  const t0 = Date.now();
+  const ok = solve();
+  if (DBG) console.error(`${d} ${W}x${H} ok=${ok} work=${work} ms=${Date.now() - t0}`);
   let s = '';
-  for (let y = 0; y < Ht; y++) {
-    for (let x = 0; x < Wd; x++) s += g[y * Wd + x] === 2 ? '#' : '.';
-    s += '\n';
-  }
+  for (let y = 0; y < H; y++) { for (let x = 0; x < W; x++) { const c = y * W + x; s += (fx[c] >= 0 ? fx[c] : (sig(mR[c] + mC[c]) > .5 ? 1 : 0)) ? '#' : '.'; } s += '\n'; }
   fs.mkdirSync(OUT + '/' + d, { recursive: true });
   fs.writeFileSync(OUT + '/' + d + '/solution.txt', s);
 }

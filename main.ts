@@ -2,8 +2,8 @@ import fs from 'fs';
 const IN = process.env.MAKEFUN_INPUT_DIR || '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR || '/output';
 const DBG = !!process.env.DEBUG;
-let W, H, lines, fx, mR, mC, work, budget, trail;
-let D, B, uu, vv, ff, extB, rUT, inQ, queue, qh, Lz, Lff;
+let W, H, lines, fx, mR, mC, work, budget, trail, bestFx, bestCnt;
+let D, B, uu, vv, ff, extB, rUT, inQ, queue, qh, Lz, Lff, rowF, colF;
 const sig = e => 1 / (1 + Math.exp(-e));
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
 function fix(c, v) { fx[c] = v; trail.push(c); markCell(c); }
@@ -49,8 +49,14 @@ function lineDP(L, useMsg) {
   if (m >= 1) Z += D[(m - 1) * S + n - runs[m - 1]] * rUT[(m - 1) * S + n - runs[m - 1]];
   if (Z <= 0) return 0;
   if (!nuf) return Z;
+  for (let p = 0; p < n; p++) ff[p] = 0;
   B[m * S + n] = 1;
-  for (let p = n - 1; p >= 0; p--) B[m * S + p] = vv[p] * B[m * S + p + 1];
+  for (let p = n - 1; p >= 0; p--) {
+    B[m * S + p] = vv[p] * B[m * S + p + 1];
+    let d2 = D[m * S + p];
+    if (m >= 1) { const Ln = runs[m - 1]; if (p >= Ln) d2 += D[(m - 1) * S + p - Ln] * rUT[(m - 1) * S + p - Ln]; }
+    ff[p] += d2 * B[m * S + p + 1];
+  }
   for (let i = m - 1; i >= 0; i--) {
     const Ln = runs[i], b = i * S, nb = (i + 1) * S;
     for (let p = n - 1; p >= 0; p--) {
@@ -60,18 +66,12 @@ function lineDP(L, useMsg) {
         t += rUT[b + p] * tail;
       }
       B[b + p] = t;
-    }
-  }
-  for (let p = 0; p < n; p++) ff[p] = 0;
-  for (let i = 0; i <= m; i++) {
-    const b = i * S;
-    for (let p = 0; p < n; p++) {
       let d2 = D[b + p];
-      if (i >= 1) { const Ln = runs[i - 1]; if (p >= Ln) d2 += D[b - S + p - Ln] * rUT[b - S + p - Ln]; }
+      if (i >= 1) { const L2 = runs[i - 1]; if (p >= L2) d2 += D[b - S + p - L2] * rUT[b - S + p - L2]; }
       ff[p] += d2 * B[b + p + 1];
     }
   }
-  for (let p = 0; p < n; p++) ff[p] = clamp(1 - vv[p] * ff[p] / Z, 0, 1);
+  for (let p = 0; p < n; p++) { let q = 1 - vv[p] * ff[p] / Z; ff[p] = q < 0 ? 0 : q > 1 ? 1 : q; }
   return Z;
 }
 function markDirty(li) { if (!inQ[li]) { inQ[li] = 1; queue.push(li); } }
@@ -84,8 +84,9 @@ function bp(damp, cap) {
     const L = lines[li];
     if (lineDP(L, true) <= 0) { qReset(); return false; }
     const tgt = L.row ? mR : mC;
+    const mf = L.row ? rowF : colF;
     for (let p = 0; p < L.n; p++) {
-      const c = L.pos[p]; if (fx[c] >= 0) continue;
+      const c = L.pos[p]; mf[c] = ff[p]; if (fx[c] >= 0) continue;
       const f = clamp(ff[p], 1e-12, 1 - 1e-12);
       const out = clamp(Math.log(f / (1 - f)) - extB[p], -25, 25);
       const nv = damp * tgt[c] + (1 - damp) * out;
@@ -167,10 +168,16 @@ function coreSolve() {
 }
 function solve() {
   const N = W * H;
-  fx = new Int8Array(N); mR = new Float64Array(N); mC = new Float64Array(N); trail = [];
-  const attempts = [[.5, 16], [.35, 32], [.65, 8], [.5, 64], [.2, 96]];
-  for (const [damp, bdiv] of attempts) {
-    fx.fill(-1); mR.fill(0); mC.fill(0); trail.length = 0;
+  fx = new Int8Array(N); mR = new Float64Array(N); mC = new Float64Array(N);
+  rowF = new Float64Array(N); colF = new Float64Array(N);
+  trail = []; bestFx = new Int8Array(N).fill(-1); bestCnt = -1;
+  const attempts = [[.5, 500, 0], [.5, 1200, 1], [.35, 900, 0], [.65, 1600, 1], [.2, 350, 0]];
+  let ai = 0;
+  for (const [damp, THa, mode] of attempts) {
+    const attLim = ai === 0 ? Math.floor(budget * 0.45) : ai === 1 ? Math.floor(budget * 0.75) : budget;
+    ai++;
+    const saveB = budget; budget = attLim;
+    fx.fill(-1); mR.fill(0); mC.fill(0); rowF.fill(.5); colF.fill(.5); trail.length = 0;
     const st = []; let nodes = 0, ok = true, bpCalls = 0;
     allDirty();
     function applyTry(fr) { undoTo(fr.tl); for (const [c, v] of fr.tries[fr.idx]) fix(c, v); }
@@ -185,26 +192,50 @@ function solve() {
     while (work <= budget && nodes < 40000) {
       if (!propagate()) { if (!backtrack()) { ok = false; break; } continue; }
       let unfixed = 0; for (let i = 0; i < N; i++) if (fx[i] < 0) unfixed++;
-      if (!unfixed) return true;
+      if (N - unfixed > bestCnt) { bestCnt = N - unfixed; bestFx.set(fx); }
+      if (!unfixed) { budget = saveB; return true; }
       nodes++;
-      if (unfixed > 500) {
+      if (unfixed > THa) {
         allDirty();
-        if (!bp(damp, lines.length * (bpCalls++ < 1 ? 24 : 7))) { if (!backtrack()) { ok = false; break; } continue; }
+        if (!bp(damp, lines.length * (bpCalls++ < 1 ? 24 : 3))) { if (!backtrack()) { ok = false; break; } continue; }
         const cand = [];
-        for (let i = 0; i < N; i++) if (fx[i] < 0) { const b = sig(mR[i] + mC[i]); cand.push([Math.abs(b - .5), i, b > .5 ? 1 : 0]); }
+        for (let i = 0; i < N; i++) if (fx[i] < 0) {
+          if (mode === 1) {
+            const fr = rowF[i], fc = colF[i];
+            const conf = fr > .5 && fc > .5 ? Math.min(fr, fc) : fr < .5 && fc < .5 ? 1 - Math.max(fr, fc) : 0;
+            cand.push([conf, i, fr > .5 ? 1 : 0]);
+          } else {
+            const b = sig(mR[i] + mC[i]); cand.push([Math.abs(b - .5), i, b > .5 ? 1 : 0]);
+          }
+        }
         cand.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
-        let k = 0; while (k < cand.length && cand[k][0] > 0.49) k++;
-        k = clamp(k, Math.max(2, Math.floor(unfixed / bdiv)), 800);
-        const batch = cand.slice(0, k).map(([, c, v]) => [c, v]);
-        const [c0, v0] = batch[0];
-        const fr = { tl: trail.length, tries: [batch, [[c0, 1 - v0]], [[c0, v0]]], idx: 0 };
-        st.push(fr); applyTry(fr);
+        const thr = mode === 1 ? 0.995 : 0.49;
+        let kc = 0; while (kc < cand.length && cand[kc][0] > thr) kc++;
+        if (kc === 0) { if (coreSolve()) { budget = saveB; return true; } if (!backtrack()) { ok = false; break; } continue; }
+        let k = Math.min(kc, Math.max(10, Math.ceil(unfixed * 0.08)));
+        let placed = false;
+        while (k >= 1 && !placed) {
+          const tl0 = trail.length;
+          const batch = cand.slice(0, k).map(([, c, v]) => [c, v]);
+          for (const [c, v] of batch) fix(c, v);
+          if (propagate()) {
+            const [c0, v0] = batch[0];
+            st.push({ tl: tl0, tries: [batch, [[c0, 1 - v0]], [[c0, v0]]], idx: 0 });
+            placed = true;
+          } else {
+            undoTo(tl0); qReset();
+            if (k === 1) { const [c0, v0] = batch[0]; fix(c0, 1 - v0); placed = true; }
+            k >>= 1;
+          }
+        }
+        if (!placed) { if (!backtrack()) { ok = false; break; } }
       } else {
-        if (coreSolve()) return true;
+        if (coreSolve()) { budget = saveB; return true; }
         if (!backtrack()) { ok = false; break; }
       }
     }
-    if (DBG) console.error(`attempt damp=${damp} bdiv=${bdiv} ok=${ok} nodes=${nodes} work=${work}`);
+    budget = saveB;
+    if (DBG) console.error(`attempt damp=${damp} TH=${THa} mode=${mode} ok=${ok} nodes=${nodes} work=${work}`);
     if (work > budget) break;
   }
   return false;
@@ -224,12 +255,13 @@ for (const d of fs.readdirSync(IN).sort()) {
   uu = new Float64Array(MN); vv = new Float64Array(MN); ff = new Float64Array(MN); extB = new Float64Array(MN);
   inQ = new Uint8Array(lines.length); queue = []; qh = 0;
   Lz = new Float64Array(lines.length).fill(1e300); Lff = lines.map(L => new Float64Array(L.n));
-  work = 0; budget = 600000;
+  work = 0; budget = 16 * W * H + 5000;
   const t0 = Date.now();
   const ok = solve();
   if (DBG) console.error(`${d} ${W}x${H} ok=${ok} work=${work} ms=${Date.now() - t0}`);
+  const srcFx = ok ? fx : bestFx;
   let s = '';
-  for (let y = 0; y < H; y++) { for (let x = 0; x < W; x++) { const c = y * W + x; s += (fx[c] >= 0 ? fx[c] : (sig(mR[c] + mC[c]) > .5 ? 1 : 0)) ? '#' : '.'; } s += '\n'; }
+  for (let y = 0; y < H; y++) { for (let x = 0; x < W; x++) { const c = y * W + x; s += (srcFx[c] >= 0 ? srcFx[c] : (sig(mR[c] + mC[c]) > .5 ? 1 : 0)) ? '#' : '.'; } s += '\n'; }
   fs.mkdirSync(OUT + '/' + d, { recursive: true });
   fs.writeFileSync(OUT + '/' + d + '/solution.txt', s);
 }
